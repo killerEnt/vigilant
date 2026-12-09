@@ -1880,9 +1880,9 @@
         const carriedGuards = prevWs ? JSON.parse(JSON.stringify(prevWs.guards)) : JSON.parse(JSON.stringify(state.guards));
         const carriedCommPersons = prevWs ? JSON.parse(JSON.stringify(prevWs.commissionPersons)) : JSON.parse(JSON.stringify(state.commissionPersons));
 
-        // Carry forward guard rows per site, but leave daily attendance blank ('') and OT 0 for the new month!
+        // Carry forward every guard/shift row and its row-level rates, but leave daily attendance blank ('') and OT 0 for the new month!
         const carriedRows = prevWs && Array.isArray(prevWs.sheetRows)
-          ? prevWs.sheetRows.filter(r => r.rowType !== 'REPLACEMENT').map((r, idx) => ({
+          ? prevWs.sheetRows.map((r, idx) => ({
               ...JSON.parse(JSON.stringify(r)),
               rowId: `ROW-${ym}-${idx}-${Date.now()}`,
               days: makeManualDaysObj(),
@@ -1890,23 +1890,33 @@
             }))
           : [];
 
+        // Commission records are carried forward as requested. Attendance, OT, advances and salary statuses stay fresh.
+        const carriedCommissions = prevWs && Array.isArray(prevWs.commissions)
+          ? JSON.parse(JSON.stringify(prevWs.commissions))
+          : [];
+
+        const carriedFinancialConfig = prevWs && prevWs.financialConfig
+          ? JSON.parse(JSON.stringify(prevWs.financialConfig))
+          : {
+              openingCash: 250000,
+              officeOverhead: 1500,
+              fixedAssets: 45000,
+              billTaxMode: 'NO_GST',
+              billPaymentStatus: 'Unpaid (Receivable)'
+            };
+        carriedFinancialConfig.invoiceNo = `VIPS/${ym}/101`;
+        carriedFinancialConfig.billPaymentStatus = 'Unpaid (Receivable)';
+
         state.monthWorkspaces[ym] = {
           sites: carriedSites,
           guards: carriedGuards,
           commissionPersons: carriedCommPersons,
           sheetRows: carriedRows,
           advances: [],
-          commissions: [],
+          commissions: carriedCommissions,
           attendance: [],
           salaryStatuses: {},
-          financialConfig: {
-            openingCash: 250000,
-            officeOverhead: 1500,
-            fixedAssets: 45000,
-            invoiceNo: `VIPS/${ym}/101`,
-            billTaxMode: 'NO_GST',
-            billPaymentStatus: 'Unpaid (Receivable)'
-          }
+          financialConfig: carriedFinancialConfig
         };
       }
 
@@ -1963,14 +1973,9 @@
               }
             }
           }
-          // Non-destructive migration: ensure customSiteRateMonthly is 0 so Tab 0 site rates sync live, and ensure ui.siteCopyTargetDay exists
+          // Non-destructive migration: keep per-row site-rate overrides intact and ensure ui.siteCopyTargetDay exists
           if (!chosen.ui) chosen.ui = {};
           if (!chosen.ui.siteCopyTargetDay) chosen.ui.siteCopyTargetDay = {};
-          Object.values(chosen.monthWorkspaces || {}).forEach(ws => {
-            (ws.sheetRows || []).forEach(r => {
-              r.customSiteRateMonthly = 0;
-            });
-          });
           localStorage.setItem(STORAGE_KEY, JSON.stringify(chosen));
           return chosen;
         }
@@ -2202,9 +2207,13 @@
         const shiftMode = row.shiftHoursMode || site.dutyMode || '12H';
         const shiftHrs = shiftMode === '8H' ? 8 : 12;
 
-        // Client Site Rate for this row: ALWAYS synced in real time with the site's rate in Tab 0 (Master Setup)!
+        // Client Site Rate for this row: use the row/shift-specific override when set,
+        // otherwise fall back to the site's rate from Tab 0 (Master Setup).
+        const hasSiteSpecificClientRate = Number(row.customSiteRateMonthly) > 0;
         const siteRateObj = resolveRates(
-          { ...site, dutyMode: shiftMode },
+          hasSiteSpecificClientRate
+            ? { ...site, dutyMode: shiftMode, rateBasis: 'MONTHLY', rateValue: Number(row.customSiteRateMonthly) }
+            : { ...site, dutyMode: shiftMode },
           shiftMode
         );
         // Worker Internal Salary Rate for this row (uses site-specific override if set on this attendance row, otherwise falls back to worker's Master Setup rate!)
@@ -2307,6 +2316,7 @@
             rowClientBaseAmt,
             rowClientOtAmt,
             rowBilled: rowClientBaseAmt + rowClientOtAmt,
+            hasSiteSpecificClientRate,
             hasSiteSpecificWorkerRate,
             rowWorkerBasis,
             rowWorkerVal,
@@ -2778,6 +2788,13 @@
       const days = getActiveDays();
       const copyTargetDay = Number(document.getElementById('copyTargetDaySelect').value) || 5;
 
+      // Remember each site table's horizontal day-scroll position before re-rendering,
+      // so saving an attendance cell does not jump back to Day 1.
+      const attScrollPositions = {};
+      document.querySelectorAll('#attendanceViewContainer [data-att-sheet-scroll]').forEach(el => {
+        attScrollPositions[el.getAttribute('data-att-sheet-scroll')] = el.scrollLeft;
+      });
+
       const btnSite = document.getElementById('btnAttViewSiteWise');
       const btnCons = document.getElementById('btnAttViewConsolidated');
       const btnLogs = document.getElementById('btnAttViewAllLogs');
@@ -2891,8 +2908,8 @@
                 ${attCellsHtml}
                 <td class="py-1.5 px-2 text-center font-bold text-xs bg-yellow-300"></td>
                 <td class="py-1.5 px-2 text-center font-bold text-xs bg-white">${r.rowTotalDays}</td>
-                <td class="py-1 px-1.5 text-right bg-emerald-50/40 whitespace-nowrap" title="Site Rate from Tab 0 Master Setup (₹${r.clientPerDayRate.toFixed(2)}/day) — Edit here or in Tab 0 to sync both!">
-                  <input type="number" step="any" min="1" data-inline-site-rate="${site.id}" value="${Math.round(r.clientMonthlyRate)}" class="w-16 rounded border border-emerald-300 px-1 py-0.5 text-right text-[11px] font-bold bg-white text-emerald-900" />
+                <td class="py-1 px-1.5 text-right bg-emerald-50/40 whitespace-nowrap" title="Editable site rate for this person/shift row only. Monthly amount; per-day = ${r.clientPerDayRate.toFixed(2)}.">
+                  <input type="number" step="any" min="1" data-inline-site-rate="${r.rowId}" value="${Math.round(r.clientMonthlyRate)}" class="w-16 rounded border px-1 py-0.5 text-right text-[11px] font-bold bg-white ${r.hasSiteSpecificClientRate ? 'border-amber-400 text-amber-900' : 'border-emerald-300 text-emerald-900'}" />
                 </td>
                 <td class="py-1.5 px-2 text-right font-extrabold text-xs bg-emerald-50 text-emerald-800" title="Salary Receivable = (Site Rate ÷ ${days}d) × ${r.rowTotalDays}d">${Math.round(r.rowClientBaseAmt)}</td>
                 <td class="py-1 px-1.5 text-right bg-amber-50/60 whitespace-nowrap">
@@ -2974,7 +2991,7 @@
                 <div class="text-xs font-semibold text-slate-700 uppercase">SALARY AND ATTENDANCE SHEET FOR THE MONTH OF ${formatMonthLabel(getActiveYm()).toUpperCase()}</div>
               </div>
 
-              <div class="overflow-x-auto">
+              <div class="overflow-x-auto" data-att-sheet-scroll="${site.id}">
                 <table class="w-full border-collapse snip-grid-table text-xs">
                   <thead>
                     <tr>
@@ -3156,6 +3173,16 @@
           </div>
         `;
       }
+
+      // Restore the same horizontal day position immediately and once more after layout.
+      const restoreAttScroll = () => {
+        document.querySelectorAll('#attendanceViewContainer [data-att-sheet-scroll]').forEach(el => {
+          const key = el.getAttribute('data-att-sheet-scroll');
+          if (attScrollPositions[key] != null) el.scrollLeft = attScrollPositions[key];
+        });
+      };
+      restoreAttScroll();
+      requestAnimationFrame(restoreAttScroll);
     }
 
     // Point 4: Export Per-Site Attendance Sheet in Exact Snip-2 Excel Format (.xls) Using Client Site Rate ONLY!
@@ -4758,13 +4785,8 @@
             if (basisEl) site.rateBasis = basisEl.value;
             if (rateEl && Number(rateEl.value) > 0) site.rateValue = Number(rateEl.value);
 
-            // Sync all attendance rows for this site in the active month so Tab 1 updates 100% in real time!
-            const ws = getActiveWorkspace();
-            (ws.sheetRows || []).forEach(r => {
-              if (r.siteId === saveSiteId) {
-                r.customSiteRateMonthly = 0;
-              }
-            });
+            // Rows without a row-specific override follow this master site rate automatically.
+            // Rows that already have their own site rate keep that override.
             syncClientDirectory();
             state.ui.editingMasterIds[saveSiteId] = false;
             state.ui.expandedMasterIds[saveSiteId] = false;
@@ -5108,22 +5130,17 @@
           return;
         }
 
-        // Real-time sync if user edits Site Rate directly in Tab 1 Attendance Sheet
-        const inlineSiteRateId = e.target.getAttribute('data-inline-site-rate');
-        if (inlineSiteRateId) {
-          const site = state.sites.find(x => x.id === inlineSiteRateId);
+        // Real-time per-row site rate override from Tab 1 Attendance Sheet
+        const inlineSiteRateRowId = e.target.getAttribute('data-inline-site-rate');
+        if (inlineSiteRateRowId) {
           const newVal = Number(e.target.value) || 0;
-          if (site && newVal > 0) {
-            site.rateBasis = 'MONTHLY';
-            site.rateValue = newVal;
-            const ws = getActiveWorkspace();
-            (ws.sheetRows || []).forEach(r => {
-              if (r.siteId === inlineSiteRateId) r.customSiteRateMonthly = 0;
-            });
-            syncClientDirectory();
+          const ws = getActiveWorkspace();
+          const targetRow = (ws.sheetRows || []).find(r => r.rowId === inlineSiteRateRowId);
+          if (targetRow && newVal > 0) {
+            targetRow.customSiteRateMonthly = newVal;
             saveState();
             renderAll();
-            showToast(`Synced "${site.name}" site rate to ${formatINR(newVal)}/mo across Tab 0 & Tab 1!`);
+            showToast(`Updated site rate for ${getGuardById(targetRow.guardId).name} (${targetRow.shiftHoursMode || '12H'}) on this row only`);
           }
           return;
         }
@@ -5142,10 +5159,7 @@
             if (dutyEl) site.dutyMode = dutyEl.value;
             if (basisEl) site.rateBasis = basisEl.value;
             if (rateEl && Number(rateEl.value) > 0) site.rateValue = Number(rateEl.value);
-            const ws = getActiveWorkspace();
-            (ws.sheetRows || []).forEach(r => {
-              if (r.siteId === sId) r.customSiteRateMonthly = 0;
-            });
+            // Keep any per-row site-rate overrides; other rows follow the updated master rate.
             syncClientDirectory();
             saveState();
             renderAll();
