@@ -2209,11 +2209,21 @@
 
         // Client Site Rate for this row: use the row/shift-specific override when set,
         // otherwise fall back to the site's rate from Tab 0 (Master Setup).
+        // The row override can be entered Per Month or Per Day, exactly like the worker rate.
         const hasSiteSpecificClientRate = Number(row.customSiteRateMonthly) > 0;
+        const rowSiteBasis = hasSiteSpecificClientRate
+          ? (row.customSiteRateBasis || 'MONTHLY')
+          : (site.rateBasis || 'MONTHLY');
+        const rowSiteVal = hasSiteSpecificClientRate
+          ? Number(row.customSiteRateMonthly)
+          : (Number(site.rateValue) || 0);
         const siteRateObj = resolveRates(
-          hasSiteSpecificClientRate
-            ? { ...site, dutyMode: shiftMode, rateBasis: 'MONTHLY', rateValue: Number(row.customSiteRateMonthly) }
-            : { ...site, dutyMode: shiftMode },
+          {
+            ...site,
+            dutyMode: shiftMode,
+            rateBasis: rowSiteBasis,
+            rateValue: rowSiteVal
+          },
           shiftMode
         );
         // Worker Internal Salary Rate for this row (uses site-specific override if set on this attendance row, otherwise falls back to worker's Master Setup rate!)
@@ -2313,6 +2323,8 @@
             clientMonthlyRate: siteRateObj.monthlyRate,
             clientPerDayRate: siteRateObj.perDayRate,
             clientOtRateHr: siteRateObj.perHourRate,
+            rowSiteBasis,
+            rowSiteVal,
             rowClientBaseAmt,
             rowClientOtAmt,
             rowBilled: rowClientBaseAmt + rowClientOtAmt,
@@ -2908,8 +2920,15 @@
                 ${attCellsHtml}
                 <td class="py-1.5 px-2 text-center font-bold text-xs bg-yellow-300"></td>
                 <td class="py-1.5 px-2 text-center font-bold text-xs bg-white">${r.rowTotalDays}</td>
-                <td class="py-1 px-1.5 text-right bg-emerald-50/40 whitespace-nowrap" title="Editable site rate for this person/shift row only. Monthly amount; per-day = ${r.clientPerDayRate.toFixed(2)}.">
-                  <input type="number" step="any" min="1" data-inline-site-rate="${r.rowId}" value="${Math.round(r.clientMonthlyRate)}" class="w-16 rounded border px-1 py-0.5 text-right text-[11px] font-bold bg-white ${r.hasSiteSpecificClientRate ? 'border-amber-400 text-amber-900' : 'border-emerald-300 text-emerald-900'}" />
+                <td class="py-1 px-1.5 text-right bg-emerald-50/40 whitespace-nowrap" title="Editable site rate for this person/shift row only. Choose Per Month, Per Day or Per Hour. Per-day = ${r.clientPerDayRate.toFixed(2)}.">
+                  <div class="flex items-center justify-end gap-1">
+                    <select data-row-site-basis="${r.rowId}" class="rounded border border-emerald-300 px-1 py-0.5 text-[10px] font-bold bg-white text-emerald-950">
+                      <option value="MONTHLY" ${r.rowSiteBasis === 'MONTHLY' ? 'selected' : ''}>/Mo</option>
+                      <option value="DAILY" ${r.rowSiteBasis === 'DAILY' ? 'selected' : ''}>/Day</option>
+                      <option value="HOURLY" ${r.rowSiteBasis === 'HOURLY' ? 'selected' : ''}>/Hr</option>
+                    </select>
+                    <input type="number" step="any" min="1" data-inline-site-rate="${r.rowId}" value="${Math.round(r.rowSiteVal * 100) / 100}" class="w-16 rounded border px-1 py-0.5 text-right text-[11px] font-bold bg-white ${r.hasSiteSpecificClientRate ? 'border-amber-400 text-amber-900' : 'border-emerald-300 text-emerald-900'}" />
+                  </div>
                 </td>
                 <td class="py-1.5 px-2 text-right font-extrabold text-xs bg-emerald-50 text-emerald-800" title="Salary Receivable = (Site Rate ÷ ${days}d) × ${r.rowTotalDays}d">${Math.round(r.rowClientBaseAmt)}</td>
                 <td class="py-1 px-1.5 text-right bg-amber-50/60 whitespace-nowrap">
@@ -3006,7 +3025,7 @@
                       ${dayHeaders}
                       <th class="py-1.5 px-2 text-center bg-emerald-100">OT Hr</th>
                       <th class="py-1.5 px-2 text-center bg-emerald-100">Total Days</th>
-                      <th class="py-1.5 px-2 text-right bg-emerald-100" title="Client Site Billing Rate">RATE</th>
+                      <th class="py-1.5 px-2 text-right bg-emerald-100" title="Client Site Billing Rate (Editable Per Month, Per Day or Per Hour)">RATE</th>
                       <th class="py-1.5 px-2 text-right bg-emerald-200 text-emerald-950 whitespace-nowrap" title="Rate of the Site ÷ Days in Month × Days Worker is Present">Salary Receivable</th>
                       <th class="py-1.5 px-2 text-right bg-amber-100 text-amber-950 whitespace-nowrap" title="Worker Rate for this Site (Editable Per Month or Per Day)">Worker Rate (This Site)</th>
                       <th class="py-1.5 px-2 text-right bg-amber-200 text-amber-950 whitespace-nowrap" title="Rate Given to Worker ÷ Days in Month × Days Worker is Present">Salary Payables</th>
@@ -5130,6 +5149,45 @@
           return;
         }
 
+        // Real-time per-row site rate basis (Per Month / Per Day / Per Hour) from Tab 1 Attendance Sheet
+        const siteBasisRowId = e.target.getAttribute('data-row-site-basis');
+        if (siteBasisRowId) {
+          const newBasis = e.target.value;
+          const ws = getActiveWorkspace();
+          const targetRow = (ws.sheetRows || []).find(r => r.rowId === siteBasisRowId);
+          if (targetRow) {
+            const s = getSiteById(targetRow.siteId);
+            const hasCustom = Number(targetRow.customSiteRateMonthly) > 0;
+            const currentBasis = hasCustom
+              ? (targetRow.customSiteRateBasis || 'MONTHLY')
+              : (s.rateBasis || 'MONTHLY');
+            const currentVal = hasCustom
+              ? Number(targetRow.customSiteRateMonthly)
+              : (Number(s.rateValue) || 0);
+            const days = getActiveDays();
+            const shiftHrs = (targetRow.shiftHoursMode === '8H') ? 8 : 12;
+            // Convert through the full monthly amount so Month <-> Day <-> Hour stay consistent.
+            const monthlyAmount = currentBasis === 'DAILY'
+              ? currentVal * days
+              : (currentBasis === 'HOURLY' ? currentVal * shiftHrs * days : currentVal);
+            let newVal = monthlyAmount;
+            if (newBasis === 'DAILY') {
+              newVal = Math.round((monthlyAmount / days) * 100) / 100;
+            } else if (newBasis === 'HOURLY') {
+              newVal = Math.round((monthlyAmount / days / shiftHrs) * 100) / 100;
+            } else {
+              newVal = Math.round(monthlyAmount);
+            }
+            targetRow.customSiteRateMonthly = newVal;
+            targetRow.customSiteRateBasis = newBasis;
+            saveState();
+            renderAll();
+            const basisLabel = newBasis === 'DAILY' ? 'Per Day' : (newBasis === 'HOURLY' ? 'Per Hour' : 'Per Month');
+            showToast(`Updated site rate to ${basisLabel} for this row only`);
+          }
+          return;
+        }
+
         // Real-time per-row site rate override from Tab 1 Attendance Sheet
         const inlineSiteRateRowId = e.target.getAttribute('data-inline-site-rate');
         if (inlineSiteRateRowId) {
@@ -5137,6 +5195,10 @@
           const ws = getActiveWorkspace();
           const targetRow = (ws.sheetRows || []).find(r => r.rowId === inlineSiteRateRowId);
           if (targetRow && newVal > 0) {
+            if (!targetRow.customSiteRateBasis) {
+              const s = getSiteById(targetRow.siteId);
+              targetRow.customSiteRateBasis = ['MONTHLY', 'DAILY', 'HOURLY'].includes(s.rateBasis) ? s.rateBasis : 'MONTHLY';
+            }
             targetRow.customSiteRateMonthly = newVal;
             saveState();
             renderAll();
