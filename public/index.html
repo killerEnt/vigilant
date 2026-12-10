@@ -190,13 +190,13 @@
       #pnlStatementContainer span, #balanceSheetContainer span { overflow-wrap: anywhere; }
 
       /* --- Modals: scroll internally, safe-area aware, keyboard friendly --- */
-      #loginOverlayModal, #conflictAlertModal, #entityModal {
+      #loginOverlayModal, #conflictAlertModal, #entityModal, #carryForwardModal, #changeConfirmModal {
         height: 100dvh !important;
         overflow-y: auto !important;
         align-items: flex-start !important;
         padding: calc(12px + env(safe-area-inset-top)) 12px calc(12px + env(safe-area-inset-bottom)) !important;
       }
-      #loginOverlayModal > div, #conflictAlertModal > div, #entityModal > div {
+      #loginOverlayModal > div, #conflictAlertModal > div, #entityModal > div, #carryForwardModal > div, #changeConfirmModal > div {
         margin: auto !important;
         max-width: 100% !important;
         padding: 16px !important;
@@ -278,6 +278,50 @@
       <div class="flex justify-end">
         <button id="btnAckConflictModal" type="button" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold">
           Understood (Keep Existing Shift)
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== CREATE NEXT MONTH WARNING / CONFIRM MODAL ==================== -->
+  <div id="carryForwardModal" class="fixed inset-0 bg-slate-950/75 z-50 hidden items-center justify-center p-4 no-print">
+    <div class="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border-2 border-amber-500 space-y-4">
+      <div class="flex items-center justify-between border-b border-amber-100 pb-3">
+        <div class="flex items-center gap-2 text-amber-800 font-bold text-base">
+          <span class="w-8 h-8 rounded-full bg-amber-100 text-amber-700 flex items-center justify-center font-black text-base" aria-hidden="true">!</span>
+          <span id="carryForwardModalTitle">Confirm Create &amp; Copy</span>
+        </div>
+        <button id="btnCloseCarryForwardModal" type="button" aria-label="Close" class="text-slate-400 hover:text-slate-700 font-bold">&#10005;</button>
+      </div>
+      <div id="carryForwardModalBody" class="text-sm text-slate-700 leading-relaxed space-y-2"></div>
+      <div class="flex justify-end gap-2 pt-1">
+        <button id="btnCancelCarryForward" type="button" class="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition">
+          Cancel
+        </button>
+        <button id="btnProceedCarryForward" type="button" class="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold shadow-sm transition">
+          Proceed &amp; Copy
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== GENERIC CHANGE CONFIRMATION MODAL (rates / advances) ==================== -->
+  <div id="changeConfirmModal" class="fixed inset-0 bg-slate-950/75 z-50 hidden items-center justify-center p-4 no-print">
+    <div class="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border-2 border-amber-500 space-y-4">
+      <div class="flex items-center justify-between border-b border-amber-100 pb-3">
+        <div class="flex items-center gap-2 text-amber-800 font-bold text-base">
+          <span class="w-8 h-8 rounded-full bg-amber-100 text-amber-700 flex items-center justify-center font-black text-base" aria-hidden="true">!</span>
+          <span id="changeConfirmTitle">Confirm Change</span>
+        </div>
+        <button id="btnCloseChangeConfirm" type="button" aria-label="Close" class="text-slate-400 hover:text-slate-700 font-bold">&#10005;</button>
+      </div>
+      <div id="changeConfirmBody" class="text-sm text-slate-700 leading-relaxed space-y-2"></div>
+      <div class="flex justify-end gap-2 pt-1">
+        <button id="btnCancelChangeConfirm" type="button" class="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition">
+          Cancel
+        </button>
+        <button id="btnProceedChangeConfirm" type="button" class="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold shadow-sm transition">
+          Yes, Apply
         </button>
       </div>
     </div>
@@ -861,6 +905,7 @@
                 <option value="DEFAULT">Master Rate</option>
                 <option value="MONTHLY">₹ / Month</option>
                 <option value="DAILY">₹ / Day</option>
+                <option value="HOURLY">₹ / Hour</option>
               </select>
               <input id="attCustomPayRate" type="number" step="any" placeholder="Worker ₹" class="w-full rounded-lg border border-amber-400 px-2 py-1.5 text-xs font-bold bg-white" />
             </div>
@@ -1933,6 +1978,82 @@
       syncClientDirectory();
     }
 
+    // Re-carry the source month's setup, rates and row structure into a month that already exists.
+    // The target month's entries (attendance, OT, advances, salary statuses, commission records)
+    // are preserved so no fed data is lost.
+    function carryForwardIntoExistingMonth(sourceYm, targetYm) {
+      const src = state.monthWorkspaces[sourceYm];
+      const dst = state.monthWorkspaces[targetYm];
+      if (!src || !dst) return false;
+
+      const clone = v => JSON.parse(JSON.stringify(v));
+
+      // Update matching sites/guards/commission agents by id, add new ones,
+      // and keep target-only records so existing references stay valid.
+      const upsertById = (srcList, dstList) => {
+        const list = Array.isArray(dstList) ? dstList : [];
+        const byId = new Map(list.map(x => [x.id, x]));
+        (Array.isArray(srcList) ? srcList : []).forEach(item => {
+          if (!item || !item.id) return;
+          const copy = clone(item);
+          if (byId.has(item.id)) Object.assign(byId.get(item.id), copy);
+          else { list.push(copy); byId.set(copy.id, copy); }
+        });
+        return list;
+      };
+      dst.sites = upsertById(src.sites, dst.sites);
+      dst.guards = upsertById(src.guards, dst.guards);
+      dst.commissionPersons = upsertById(src.commissionPersons, dst.commissionPersons);
+
+      // Rebuild the row structure from the source month. Rows that already exist in the
+      // target are matched so their attendance/OT stays attached; new rows start blank.
+      const rowKey = r => [r.siteId, r.guardId, r.shiftHoursMode || '', r.rowType || 'REGULAR'].join('|');
+      const dstRows = Array.isArray(dst.sheetRows) ? dst.sheetRows : [];
+      const queues = {};
+      dstRows.forEach(r => { const k = rowKey(r); (queues[k] = queues[k] || []).push(r); });
+
+      const mergedRows = [];
+      (Array.isArray(src.sheetRows) ? src.sheetRows : []).forEach((srcRow, idx) => {
+        const queue = queues[rowKey(srcRow)];
+        const targetRow = queue && queue.length ? queue.shift() : null;
+        if (targetRow) {
+          const keepId = targetRow.rowId;
+          const keepDays = targetRow.days;
+          const keepOt = targetRow.otHours;
+          Object.assign(targetRow, clone(srcRow));
+          targetRow.rowId = keepId;
+          targetRow.days = keepDays || makeManualDaysObj();
+          targetRow.otHours = keepOt || makeOtObj();
+          mergedRows.push(targetRow);
+        } else {
+          const copy = clone(srcRow);
+          copy.rowId = `ROW-${targetYm}-${idx}-${Date.now()}`;
+          copy.days = makeManualDaysObj();
+          copy.otHours = makeOtObj();
+          mergedRows.push(copy);
+        }
+      });
+      // Keep target-only rows (and their entries) at the end.
+      Object.keys(queues).forEach(k => { (queues[k] || []).forEach(r => mergedRows.push(r)); });
+      dst.sheetRows = mergedRows;
+
+      // Commission records: keep the target's, add any source records it does not already have.
+      const commList = Array.isArray(dst.commissions) ? dst.commissions : [];
+      const commIds = new Set(commList.map(c => c.id));
+      (Array.isArray(src.commissions) ? src.commissions : []).forEach(c => {
+        if (c && c.id && !commIds.has(c.id)) { commList.push(clone(c)); commIds.add(c.id); }
+      });
+      dst.commissions = commList;
+
+      // Financial setup follows the source month, with a fresh invoice number and unpaid status.
+      const fin = clone(src.financialConfig || dst.financialConfig || {});
+      fin.invoiceNo = `VIPS/${targetYm}/101`;
+      fin.billPaymentStatus = 'Unpaid (Receivable)';
+      dst.financialConfig = fin;
+
+      return true;
+    }
+
     function getActiveWorkspace() {
       const ym = (state.billingCycle && state.billingCycle.yearMonth) || '2026-11';
       activateMonthWorkspace(ym);
@@ -2022,6 +2143,49 @@
       modal.classList.remove('flex');
     }
 
+    function escapeHtml(value) {
+      return String(value == null ? '' : value).replace(/[&<>"']/g, c => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[c]));
+    }
+
+    // Generic "are you sure?" popup used before individual rate / advance changes.
+    let pendingChangeConfirm = null;
+    function requestChangeConfirm(opts) {
+      pendingChangeConfirm = opts || {};
+      const titleEl = document.getElementById('changeConfirmTitle');
+      const bodyEl = document.getElementById('changeConfirmBody');
+      const proceedEl = document.getElementById('btnProceedChangeConfirm');
+      if (titleEl) titleEl.textContent = pendingChangeConfirm.title || 'Confirm Change';
+      if (bodyEl) bodyEl.innerHTML = pendingChangeConfirm.body || '';
+      if (proceedEl) proceedEl.textContent = pendingChangeConfirm.confirmLabel || 'Yes, Apply';
+      const modal = document.getElementById('changeConfirmModal');
+      if (!modal) return;
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+    }
+
+    function closeChangeConfirm() {
+      const modal = document.getElementById('changeConfirmModal');
+      if (modal) {
+        modal.classList.add('hidden');
+        modal.classList.remove('flex');
+      }
+      pendingChangeConfirm = null;
+    }
+
+    function proceedChangeConfirm() {
+      const pending = pendingChangeConfirm;
+      closeChangeConfirm();
+      if (pending && typeof pending.onConfirm === 'function') pending.onConfirm();
+    }
+
+    function cancelChangeConfirm() {
+      const pending = pendingChangeConfirm;
+      closeChangeConfirm();
+      if (pending && typeof pending.onCancel === 'function') pending.onCancel();
+    }
+
     function formatINR(num, decimals = 0) {
       const val = Number(num) || 0;
       return '₹' + val.toLocaleString('en-IN', {
@@ -2037,6 +2201,10 @@
 
     function getActiveYm() {
       return (state.billingCycle && state.billingCycle.yearMonth) || '2026-11';
+    }
+
+    function rateBasisLabel(basis) {
+      return basis === 'DAILY' ? 'Per Day' : (basis === 'HOURLY' ? 'Per Hour' : 'Per Month');
     }
 
     // Rate resolver for 12Hr Shift vs 8Hr Shift (No 24H concept)
@@ -2932,10 +3100,11 @@
                 </td>
                 <td class="py-1.5 px-2 text-right font-extrabold text-xs bg-emerald-50 text-emerald-800" title="Salary Receivable = (Site Rate ÷ ${days}d) × ${r.rowTotalDays}d">${Math.round(r.rowClientBaseAmt)}</td>
                 <td class="py-1 px-1.5 text-right bg-amber-50/60 whitespace-nowrap">
-                  <div class="flex items-center justify-end gap-1" title="Change worker rate Per Month or Per Day for this site row only">
+                  <div class="flex items-center justify-end gap-1" title="Change worker rate Per Month, Per Day or Per Hour for this site row only">
                     <select data-row-worker-basis="${r.rowId}" class="rounded border border-amber-300 px-1 py-0.5 text-[10px] font-bold bg-white text-amber-950">
                       <option value="MONTHLY" ${r.rowWorkerBasis === 'MONTHLY' ? 'selected' : ''}>/Mo</option>
                       <option value="DAILY" ${r.rowWorkerBasis === 'DAILY' ? 'selected' : ''}>/Day</option>
+                      <option value="HOURLY" ${r.rowWorkerBasis === 'HOURLY' ? 'selected' : ''}>/Hr</option>
                     </select>
                     <input type="number" step="any" min="0" data-row-worker-rate="${r.rowId}" value="${Math.round(r.rowWorkerVal * 100) / 100}" class="w-16 rounded border border-amber-300 px-1 py-0.5 text-right text-[11px] font-bold bg-white text-slate-900" />
                   </div>
@@ -3071,7 +3240,7 @@
                     <option value="">-- Select Saved Guard --</option>
                     ${state.guards.map(g => {
                       const gr = resolveRates(g);
-                      return `<option value="${g.id}">${g.name} (Default: ${g.rateBasis === 'DAILY' ? '₹' + g.rateValue + '/Day' : '₹' + Math.round(gr.monthlyRate) + '/Mo'})</option>`;
+                      return `<option value="${g.id}">${g.name} (Default: ${g.rateBasis === 'DAILY' ? '₹' + g.rateValue + '/Day' : (g.rateBasis === 'HOURLY' ? '₹' + g.rateValue + '/Hr' : '₹' + Math.round(gr.monthlyRate) + '/Mo')})</option>`;
                     }).join('')}
                   </select>
                   <span class="text-xs font-bold text-slate-500">OR</span>
@@ -3087,6 +3256,7 @@
                       <option value="DEFAULT">Use Master Rate</option>
                       <option value="MONTHLY">Per Month (₹/Mo)</option>
                       <option value="DAILY">Per Day (₹/Day)</option>
+                      <option value="HOURLY">Per Hour (₹/Hr)</option>
                     </select>
                     <input id="inlineWorkerRate-${site.id}" type="number" step="any" min="0" placeholder="Custom ₹" class="w-20 rounded border border-amber-300 px-1.5 py-0.5 text-xs font-bold bg-white text-slate-900" />
                   </div>
@@ -4238,11 +4408,71 @@
         );
       }
 
+      // Custom warning popup shown before "Create for Next Month & Carry Forward" touches any data.
+      let pendingCarryForward = null;
+      function openCarryForwardConfirm() {
+        const currentYm = getActiveYm();
+        const nextYm = getNextYearMonth(currentYm);
+        const alreadyExisted = !!state.monthWorkspaces[nextYm];
+        pendingCarryForward = { currentYm, nextYm, alreadyExisted };
+
+        const titleEl = document.getElementById('carryForwardModalTitle');
+        const bodyEl = document.getElementById('carryForwardModalBody');
+        const targetLabel = formatMonthLabel(nextYm);
+        const sourceLabel = formatMonthLabel(currentYm);
+        if (titleEl) titleEl.textContent = alreadyExisted ? 'Confirm Refresh & Copy' : 'Confirm Create & Copy';
+        if (bodyEl) {
+          const copyList = `
+            <ul class="list-disc pl-5 space-y-0.5 text-[13px]">
+              <li>Sites, workers and commission agents</li>
+              <li>Attendance sheet rows, shift setup and all site/worker rates</li>
+              <li>Commission records and financial setup</li>
+            </ul>`;
+          if (alreadyExisted) {
+            bodyEl.innerHTML = `
+              <p><strong>${targetLabel}</strong> already exists. Clicking <strong>Proceed &amp; Copy</strong> will refresh it with the setup, rows and rates copied from <strong>${sourceLabel}</strong>:</p>
+              ${copyList}
+              <p class="text-[12px] text-emerald-700 font-semibold">Everything already entered in ${targetLabel} (attendance, OT, advances, salary statuses and commissions) will be kept. New commission records from ${sourceLabel} will be added.</p>`;
+          } else {
+            bodyEl.innerHTML = `
+              <p><strong>${targetLabel}</strong> does not exist yet. Clicking <strong>Proceed &amp; Copy</strong> will create it and copy the following from <strong>${sourceLabel}</strong>:</p>
+              ${copyList}
+              <p class="text-[12px] text-slate-500">Attendance, OT, advances and salary statuses will start blank in the new month.</p>`;
+          }
+        }
+
+        const modal = document.getElementById('carryForwardModal');
+        if (!modal) return;
+        modal.classList.remove('hidden');
+        modal.classList.add('flex');
+      }
+
+      function closeCarryForwardConfirm() {
+        const modal = document.getElementById('carryForwardModal');
+        if (modal) {
+          modal.classList.add('hidden');
+          modal.classList.remove('flex');
+        }
+        pendingCarryForward = null;
+      }
+
+      function proceedCarryForward() {
+        if (!pendingCarryForward) return;
+        closeCarryForwardConfirm();
+        createAndSwitchToNextMonth();
+      }
+
       function createAndSwitchToNextMonth() {
         const currentYm = getActiveYm();
         const nextYm = getNextYearMonth(currentYm);
         const alreadyExisted = !!state.monthWorkspaces[nextYm];
-        activateMonthWorkspace(nextYm, currentYm);
+        if (alreadyExisted) {
+          // Refresh the existing next month's setup/rates/rows without deleting its entries.
+          carryForwardIntoExistingMonth(currentYm, nextYm);
+          activateMonthWorkspace(nextYm);
+        } else {
+          activateMonthWorkspace(nextYm, currentYm);
+        }
         const autoDays = getDaysInYearMonth(nextYm);
         state.billingCycle.tillDateDay = autoDays;
         syncMonthPickers(nextYm, autoDays);
@@ -4250,7 +4480,7 @@
         renderAll();
         showToast(
           alreadyExisted
-            ? `Switched to ${formatMonthLabel(nextYm)} workspace`
+            ? `Updated ${formatMonthLabel(nextYm)} with setup, rates & rows from ${formatMonthLabel(currentYm)} (attendance & entries kept)!`
             : `Created ${formatMonthLabel(nextYm)}! Carried forward ${state.sites.length} Sites & ${state.guards.length} Workers from ${formatMonthLabel(currentYm)}.`
         );
       }
@@ -4259,8 +4489,20 @@
       document.getElementById('homeMonthSelect').addEventListener('change', e => handleMonthChange(e.target.value));
       document.getElementById('siteFormMonthSelect').addEventListener('change', e => handleMonthChange(e.target.value));
       document.getElementById('guardFormMonthSelect').addEventListener('change', e => handleMonthChange(e.target.value));
-      document.getElementById('btnCreateNextMonthTop').addEventListener('click', createAndSwitchToNextMonth);
-      document.getElementById('btnCreateNextMonthHome').addEventListener('click', createAndSwitchToNextMonth);
+      document.getElementById('btnCreateNextMonthTop').addEventListener('click', openCarryForwardConfirm);
+      document.getElementById('btnCreateNextMonthHome').addEventListener('click', openCarryForwardConfirm);
+      document.getElementById('btnCloseCarryForwardModal').addEventListener('click', closeCarryForwardConfirm);
+      document.getElementById('btnCancelCarryForward').addEventListener('click', closeCarryForwardConfirm);
+      document.getElementById('btnProceedCarryForward').addEventListener('click', proceedCarryForward);
+      document.getElementById('carryForwardModal').addEventListener('click', e => {
+        if (e.target.id === 'carryForwardModal') closeCarryForwardConfirm();
+      });
+      document.getElementById('btnCloseChangeConfirm').addEventListener('click', cancelChangeConfirm);
+      document.getElementById('btnCancelChangeConfirm').addEventListener('click', cancelChangeConfirm);
+      document.getElementById('btnProceedChangeConfirm').addEventListener('click', proceedChangeConfirm);
+      document.getElementById('changeConfirmModal').addEventListener('click', e => {
+        if (e.target.id === 'changeConfirmModal') cancelChangeConfirm();
+      });
       document.getElementById('btnQuickMasterTab').addEventListener('click', () => switchTab('master'));
       document.getElementById('btnQuickAttendanceTab').addEventListener('click', () => switchTab('attendance'));
       document.getElementById('btnQuickDirectoryTab').addEventListener('click', () => switchTab('directory'));
@@ -4513,9 +4755,10 @@
           const workerBasisSel = (document.getElementById('attWorkerRateBasis') && document.getElementById('attWorkerRateBasis').value) || 'DEFAULT';
           const guardObj = getGuardById(guardId);
           const useCustomWorkerRate = customRate > 0;
+          const defaultWorkerBasis = ['MONTHLY', 'DAILY', 'HOURLY'].includes(guardObj.rateBasis) ? guardObj.rateBasis : 'MONTHLY';
           const savedWorkerBasis = useCustomWorkerRate
-            ? (workerBasisSel === 'DEFAULT' ? (guardObj.rateBasis === 'DAILY' ? 'DAILY' : 'MONTHLY') : workerBasisSel)
-            : (guardObj.rateBasis === 'DAILY' ? 'DAILY' : 'MONTHLY');
+            ? (workerBasisSel === 'DEFAULT' ? defaultWorkerBasis : workerBasisSel)
+            : defaultWorkerBasis;
           const savedWorkerRateVal = useCustomWorkerRate ? customRate : 0;
 
           ws.sheetRows.push({
@@ -4557,12 +4800,32 @@
           mode: document.getElementById('advMode').value,
           reason: document.getElementById('advReason').value.trim()
         };
-        state.advances.unshift(adv);
-        document.getElementById('advAmount').value = '';
-        document.getElementById('advReason').value = '';
-        saveState();
-        renderAll();
-        showToast(`Recorded exact advance of ${formatINR(adv.amount)}`);
+        const addAdvance = () => {
+          state.advances.unshift(adv);
+          document.getElementById('advAmount').value = '';
+          document.getElementById('advReason').value = '';
+          saveState();
+          renderAll();
+          showToast(`Recorded exact advance of ${formatINR(adv.amount)}`);
+        };
+        // Warn when an advance for the same worker on the same day already exists.
+        const existing = (state.advances || []).filter(a => a.guardId === adv.guardId && a.date === adv.date);
+        if (!existing.length) {
+          addAdvance();
+          return;
+        }
+        const g = getGuardById(adv.guardId);
+        const existingRows = existing.map(a => `<li>${formatINR(a.amount)} (${escapeHtml(a.mode || 'Cash')})${a.reason ? ' &mdash; ' + escapeHtml(a.reason) : ''}</li>`).join('');
+        requestChangeConfirm({
+          title: 'Advance Already Recorded',
+          body: `
+            <p>An advance for <strong>${escapeHtml(g.name)}</strong> on <strong>${escapeHtml(adv.date)}</strong> is already recorded:</p>
+            <ul class="list-disc pl-5 space-y-0.5 text-[13px]">${existingRows}</ul>
+            <p>Do you still want to add another advance of <strong>${formatINR(adv.amount)}</strong> for the same day?</p>`,
+          confirmLabel: 'Add Another Advance',
+          onConfirm: addAdvance,
+          onCancel: () => {}
+        });
       });
 
       document.getElementById('formCommission').addEventListener('submit', e => {
@@ -4673,7 +4936,7 @@
                 id: 'G-' + Date.now(),
                 name: typedName,
                 dutyMode: shiftMode,
-                rateBasis: inlineBasisVal === 'DAILY' ? 'DAILY' : 'MONTHLY',
+                rateBasis: ['MONTHLY', 'DAILY', 'HOURLY'].includes(inlineBasisVal) ? inlineBasisVal : 'MONTHLY',
                 rateValue: inlineRateNum > 0 ? inlineRateNum : 16500,
                 phone: ''
               };
@@ -4690,9 +4953,10 @@
           const ws = getActiveWorkspace();
           const site = getSiteById(addInlineSiteId);
           const guardObj = getGuardById(targetGuardId);
+          const defaultWorkerBasis = ['MONTHLY', 'DAILY', 'HOURLY'].includes(guardObj.rateBasis) ? guardObj.rateBasis : 'MONTHLY';
           const rowCustomBasis = inlineRateNum > 0
-            ? (inlineBasisVal === 'DEFAULT' ? (guardObj.rateBasis === 'DAILY' ? 'DAILY' : 'MONTHLY') : inlineBasisVal)
-            : (guardObj.rateBasis === 'DAILY' ? 'DAILY' : 'MONTHLY');
+            ? (inlineBasisVal === 'DEFAULT' ? defaultWorkerBasis : inlineBasisVal)
+            : defaultWorkerBasis;
 
           ws.sheetRows.push({
             rowId: 'ROW-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
@@ -5101,7 +5365,7 @@
           const rateEl = document.getElementById(`inlineWorkerRate-${inlineGuardSiteId}`);
           if (gId && basisEl && rateEl) {
             const g = getGuardById(gId);
-            basisEl.value = g.rateBasis === 'DAILY' ? 'DAILY' : 'MONTHLY';
+            basisEl.value = ['MONTHLY', 'DAILY', 'HOURLY'].includes(g.rateBasis) ? g.rateBasis : 'MONTHLY';
             rateEl.value = g.rateValue;
           }
           return;
@@ -5114,19 +5378,46 @@
           const targetRow = (ws.sheetRows || []).find(r => r.rowId === workerBasisRowId);
           if (targetRow) {
             const g = getGuardById(targetRow.guardId);
-            const currentVal = Number(targetRow.customPayRateMonthly) > 0 ? Number(targetRow.customPayRateMonthly) : Number(g.rateValue) || 16000;
-            const days = getActiveDays();
-            if (newBasis === 'DAILY' && targetRow.customWorkerRateBasis !== 'DAILY') {
-              targetRow.customPayRateMonthly = Math.round((currentVal / days) * 100) / 100;
-            } else if (newBasis === 'MONTHLY' && targetRow.customWorkerRateBasis === 'DAILY') {
-              targetRow.customPayRateMonthly = Math.round(currentVal * days);
-            } else {
-              targetRow.customPayRateMonthly = currentVal;
+            const hasCustom = Number(targetRow.customPayRateMonthly) > 0;
+            const currentBasis = hasCustom
+              ? (targetRow.customWorkerRateBasis || 'MONTHLY')
+              : (['MONTHLY', 'DAILY', 'HOURLY'].includes(g.rateBasis) ? g.rateBasis : 'MONTHLY');
+            if (newBasis === currentBasis) {
+              renderAll();
+              return;
             }
-            targetRow.customWorkerRateBasis = newBasis;
-            saveState();
-            renderAll();
-            showToast(`Updated ${g.name}'s rate on this site to ${newBasis === 'DAILY' ? 'Per Day' : 'Per Month'}`);
+            const currentVal = hasCustom ? Number(targetRow.customPayRateMonthly) : (Number(g.rateValue) || 0);
+            const days = getActiveDays();
+            const shiftHrs = (targetRow.shiftHoursMode === '8H') ? 8 : 12;
+            // Convert through the full monthly amount so Month <-> Day <-> Hour stay consistent.
+            const monthlyAmount = currentBasis === 'DAILY'
+              ? currentVal * days
+              : (currentBasis === 'HOURLY' ? currentVal * shiftHrs * days : currentVal);
+            let newVal = monthlyAmount;
+            if (newBasis === 'DAILY') {
+              newVal = Math.round((monthlyAmount / days) * 100) / 100;
+            } else if (newBasis === 'HOURLY') {
+              newVal = Math.round((monthlyAmount / days / shiftHrs) * 100) / 100;
+            } else {
+              newVal = Math.round(monthlyAmount);
+            }
+            const siteName = (getSiteById(targetRow.siteId) || {}).name || 'this site';
+            requestChangeConfirm({
+              title: 'Confirm Worker Rate Change',
+              body: `
+                <p>Change <strong>${escapeHtml(g.name)}</strong>'s worker rate on <strong>${escapeHtml(siteName)}</strong> (${escapeHtml(targetRow.shiftHoursMode || '12H')} shift) for this row only?</p>
+                <p class="bg-amber-50 border border-amber-200 rounded-lg p-2 text-center"><strong>${formatINR(currentVal, 2)}</strong> ${rateBasisLabel(currentBasis)} &rarr; <strong>${formatINR(newVal, 2)}</strong> ${rateBasisLabel(newBasis)}</p>
+                <p class="text-[12px] text-slate-500">Only this attendance row changes. Other rows and the worker's master rate stay the same.</p>`,
+              confirmLabel: 'Apply Worker Rate',
+              onConfirm: () => {
+                targetRow.customPayRateMonthly = newVal;
+                targetRow.customWorkerRateBasis = newBasis;
+                saveState();
+                renderAll();
+                showToast(`Updated ${g.name}'s rate on this site to ${rateBasisLabel(newBasis)}`);
+              },
+              onCancel: () => renderAll()
+            });
           }
           return;
         }
@@ -5138,13 +5429,31 @@
           const targetRow = (ws.sheetRows || []).find(r => r.rowId === workerRateRowId);
           if (targetRow) {
             const g = getGuardById(targetRow.guardId);
-            if (!targetRow.customWorkerRateBasis) {
-              targetRow.customWorkerRateBasis = g.rateBasis === 'DAILY' ? 'DAILY' : 'MONTHLY';
+            const basis = targetRow.customWorkerRateBasis
+              || (['MONTHLY', 'DAILY', 'HOURLY'].includes(g.rateBasis) ? g.rateBasis : 'MONTHLY');
+            const hasCustom = Number(targetRow.customPayRateMonthly) > 0;
+            const oldRateVal = hasCustom ? Number(targetRow.customPayRateMonthly) : (Number(g.rateValue) || 0);
+            if (newRateVal === oldRateVal) {
+              renderAll();
+              return;
             }
-            targetRow.customPayRateMonthly = newRateVal;
-            saveState();
-            renderAll();
-            showToast(`Updated ${g.name}'s rate for ${getSiteById(targetRow.siteId).name} only`);
+            const siteName = (getSiteById(targetRow.siteId) || {}).name || 'this site';
+            requestChangeConfirm({
+              title: 'Confirm Worker Rate Change',
+              body: `
+                <p>Change <strong>${escapeHtml(g.name)}</strong>'s worker rate on <strong>${escapeHtml(siteName)}</strong> for this row only?</p>
+                <p class="bg-amber-50 border border-amber-200 rounded-lg p-2 text-center"><strong>${formatINR(oldRateVal, 2)}</strong> ${rateBasisLabel(basis)} &rarr; <strong>${newRateVal <= 0 ? 'Use Master Rate' : formatINR(newRateVal, 2) + ' ' + rateBasisLabel(basis)}</strong></p>
+                <p class="text-[12px] text-slate-500">Only this attendance row changes. Other rows and the worker's master rate stay the same.</p>`,
+              confirmLabel: 'Apply Worker Rate',
+              onConfirm: () => {
+                targetRow.customWorkerRateBasis = basis;
+                targetRow.customPayRateMonthly = newRateVal;
+                saveState();
+                renderAll();
+                showToast(`Updated ${g.name}'s rate for ${siteName} only`);
+              },
+              onCancel: () => renderAll()
+            });
           }
           return;
         }
@@ -5160,7 +5469,11 @@
             const hasCustom = Number(targetRow.customSiteRateMonthly) > 0;
             const currentBasis = hasCustom
               ? (targetRow.customSiteRateBasis || 'MONTHLY')
-              : (s.rateBasis || 'MONTHLY');
+              : (['MONTHLY', 'DAILY', 'HOURLY'].includes(s.rateBasis) ? s.rateBasis : 'MONTHLY');
+            if (newBasis === currentBasis) {
+              renderAll();
+              return;
+            }
             const currentVal = hasCustom
               ? Number(targetRow.customSiteRateMonthly)
               : (Number(s.rateValue) || 0);
@@ -5178,12 +5491,23 @@
             } else {
               newVal = Math.round(monthlyAmount);
             }
-            targetRow.customSiteRateMonthly = newVal;
-            targetRow.customSiteRateBasis = newBasis;
-            saveState();
-            renderAll();
-            const basisLabel = newBasis === 'DAILY' ? 'Per Day' : (newBasis === 'HOURLY' ? 'Per Hour' : 'Per Month');
-            showToast(`Updated site rate to ${basisLabel} for this row only`);
+            const guardName = (getGuardById(targetRow.guardId) || {}).name || 'this worker';
+            requestChangeConfirm({
+              title: 'Confirm Site Rate Change',
+              body: `
+                <p>Change the site rate for <strong>${escapeHtml(guardName)}</strong> on <strong>${escapeHtml(s.name || 'this site')}</strong> (${escapeHtml(targetRow.shiftHoursMode || '12H')} shift) for this row only?</p>
+                <p class="bg-emerald-50 border border-emerald-200 rounded-lg p-2 text-center"><strong>${formatINR(currentVal, 2)}</strong> ${rateBasisLabel(currentBasis)} &rarr; <strong>${formatINR(newVal, 2)}</strong> ${rateBasisLabel(newBasis)}</p>
+                <p class="text-[12px] text-slate-500">Only this attendance row changes. Other rows and the site's master rate stay the same.</p>`,
+              confirmLabel: 'Apply Site Rate',
+              onConfirm: () => {
+                targetRow.customSiteRateMonthly = newVal;
+                targetRow.customSiteRateBasis = newBasis;
+                saveState();
+                renderAll();
+                showToast(`Updated site rate to ${rateBasisLabel(newBasis)} for this row only`);
+              },
+              onCancel: () => renderAll()
+            });
           }
           return;
         }
@@ -5195,14 +5519,34 @@
           const ws = getActiveWorkspace();
           const targetRow = (ws.sheetRows || []).find(r => r.rowId === inlineSiteRateRowId);
           if (targetRow && newVal > 0) {
-            if (!targetRow.customSiteRateBasis) {
-              const s = getSiteById(targetRow.siteId);
-              targetRow.customSiteRateBasis = ['MONTHLY', 'DAILY', 'HOURLY'].includes(s.rateBasis) ? s.rateBasis : 'MONTHLY';
+            const s = getSiteById(targetRow.siteId);
+            const basis = targetRow.customSiteRateBasis
+              || (['MONTHLY', 'DAILY', 'HOURLY'].includes(s.rateBasis) ? s.rateBasis : 'MONTHLY');
+            const hasCustom = Number(targetRow.customSiteRateMonthly) > 0;
+            const oldVal = hasCustom ? Number(targetRow.customSiteRateMonthly) : (Number(s.rateValue) || 0);
+            if (newVal === oldVal) {
+              renderAll();
+              return;
             }
-            targetRow.customSiteRateMonthly = newVal;
-            saveState();
+            const guardName = (getGuardById(targetRow.guardId) || {}).name || 'this worker';
+            requestChangeConfirm({
+              title: 'Confirm Site Rate Change',
+              body: `
+                <p>Change the site rate for <strong>${escapeHtml(guardName)}</strong> on <strong>${escapeHtml(s.name || 'this site')}</strong> (${escapeHtml(targetRow.shiftHoursMode || '12H')} shift) for this row only?</p>
+                <p class="bg-emerald-50 border border-emerald-200 rounded-lg p-2 text-center"><strong>${formatINR(oldVal, 2)}</strong> ${rateBasisLabel(basis)} &rarr; <strong>${formatINR(newVal, 2)}</strong> ${rateBasisLabel(basis)}</p>
+                <p class="text-[12px] text-slate-500">Only this attendance row changes. Other rows and the site's master rate stay the same.</p>`,
+              confirmLabel: 'Apply Site Rate',
+              onConfirm: () => {
+                if (!targetRow.customSiteRateBasis) targetRow.customSiteRateBasis = basis;
+                targetRow.customSiteRateMonthly = newVal;
+                saveState();
+                renderAll();
+                showToast(`Updated site rate for ${guardName} (${targetRow.shiftHoursMode || '12H'}) on this row only`);
+              },
+              onCancel: () => renderAll()
+            });
+          } else {
             renderAll();
-            showToast(`Updated site rate for ${getGuardById(targetRow.guardId).name} (${targetRow.shiftHoursMode || '12H'}) on this row only`);
           }
           return;
         }
@@ -5255,41 +5599,125 @@
           return;
         }
 
-        // Inline Advance Payout edits (Tab 2)
+        // Inline Advance Payout edits (Tab 2) — always confirm because the advance was already recorded.
         const advDateId = e.target.getAttribute('data-edit-adv-date');
         if (advDateId) {
           const a = state.advances.find(x => x.id === advDateId);
-          if (a) { a.date = e.target.value; saveState(); renderAll(); showToast('Updated advance date'); }
+          if (a) {
+            const newDate = e.target.value;
+            if (newDate === a.date) { renderAll(); return; }
+            requestChangeConfirm({
+              title: 'Confirm Advance Change',
+              body: `
+                <p>Change the date of this recorded advance for <strong>${escapeHtml((getGuardById(a.guardId) || {}).name || 'worker')}</strong>?</p>
+                <p class="bg-rose-50 border border-rose-200 rounded-lg p-2 text-center"><strong>Date:</strong> ${escapeHtml(a.date)} &rarr; ${escapeHtml(newDate)}</p>
+                <p class="text-[12px] text-slate-500">This advance has already been added once. Proceed only if the change is intentional.</p>`,
+              confirmLabel: 'Update Advance',
+              onConfirm: () => { a.date = newDate; saveState(); renderAll(); showToast('Updated advance date'); },
+              onCancel: () => renderAll()
+            });
+          }
           return;
         }
         const advGuardId = e.target.getAttribute('data-edit-adv-guard');
         if (advGuardId) {
           const a = state.advances.find(x => x.id === advGuardId);
-          if (a) { a.guardId = e.target.value; saveState(); renderAll(); showToast('Updated advance worker'); }
+          if (a) {
+            const newGuardId = e.target.value;
+            if (newGuardId === a.guardId) { renderAll(); return; }
+            const oldName = (getGuardById(a.guardId) || {}).name || 'worker';
+            const newName = (getGuardById(newGuardId) || {}).name || 'worker';
+            const duplicate = (state.advances || []).some(x => x.id !== a.id && x.guardId === newGuardId && x.date === a.date);
+            requestChangeConfirm({
+              title: 'Confirm Advance Change',
+              body: `
+                <p>Change the worker on this recorded advance dated <strong>${escapeHtml(a.date)}</strong>?</p>
+                <p class="bg-rose-50 border border-rose-200 rounded-lg p-2 text-center"><strong>Worker:</strong> ${escapeHtml(oldName)} &rarr; ${escapeHtml(newName)}</p>
+                ${duplicate ? `<p class="text-[12px] text-rose-700 font-semibold">Warning: ${escapeHtml(newName)} already has another advance on ${escapeHtml(a.date)}.</p>` : ''}
+                <p class="text-[12px] text-slate-500">This advance has already been added once. Proceed only if the change is intentional.</p>`,
+              confirmLabel: 'Update Advance',
+              onConfirm: () => { a.guardId = newGuardId; saveState(); renderAll(); showToast('Updated advance worker'); },
+              onCancel: () => renderAll()
+            });
+          }
           return;
         }
         const advSiteId = e.target.getAttribute('data-edit-adv-site');
         if (advSiteId) {
           const a = state.advances.find(x => x.id === advSiteId);
-          if (a) { a.siteId = e.target.value; saveState(); renderAll(); showToast('Updated advance site'); }
+          if (a) {
+            const newSiteId = e.target.value;
+            if (newSiteId === a.siteId) { renderAll(); return; }
+            const oldName = (getSiteById(a.siteId) || {}).name || 'site';
+            const newName = (getSiteById(newSiteId) || {}).name || 'site';
+            requestChangeConfirm({
+              title: 'Confirm Advance Change',
+              body: `
+                <p>Change the site on this recorded advance for <strong>${escapeHtml((getGuardById(a.guardId) || {}).name || 'worker')}</strong> on <strong>${escapeHtml(a.date)}</strong>?</p>
+                <p class="bg-rose-50 border border-rose-200 rounded-lg p-2 text-center"><strong>Site:</strong> ${escapeHtml(oldName)} &rarr; ${escapeHtml(newName)}</p>
+                <p class="text-[12px] text-slate-500">This advance has already been added once. Proceed only if the change is intentional.</p>`,
+              confirmLabel: 'Update Advance',
+              onConfirm: () => { a.siteId = newSiteId; saveState(); renderAll(); showToast('Updated advance site'); },
+              onCancel: () => renderAll()
+            });
+          }
           return;
         }
         const advModeId = e.target.getAttribute('data-edit-adv-mode');
         if (advModeId) {
           const a = state.advances.find(x => x.id === advModeId);
-          if (a) { a.mode = e.target.value; saveState(); renderAll(); showToast('Updated advance mode'); }
+          if (a) {
+            const newMode = e.target.value;
+            if (newMode === a.mode) { renderAll(); return; }
+            requestChangeConfirm({
+              title: 'Confirm Advance Change',
+              body: `
+                <p>Change the payment mode of this recorded advance for <strong>${escapeHtml((getGuardById(a.guardId) || {}).name || 'worker')}</strong> on <strong>${escapeHtml(a.date)}</strong>?</p>
+                <p class="bg-rose-50 border border-rose-200 rounded-lg p-2 text-center"><strong>Mode:</strong> ${escapeHtml(a.mode || '')} &rarr; ${escapeHtml(newMode)}</p>
+                <p class="text-[12px] text-slate-500">This advance has already been added once. Proceed only if the change is intentional.</p>`,
+              confirmLabel: 'Update Advance',
+              onConfirm: () => { a.mode = newMode; saveState(); renderAll(); showToast('Updated advance mode'); },
+              onCancel: () => renderAll()
+            });
+          }
           return;
         }
         const advReasonId = e.target.getAttribute('data-edit-adv-reason');
         if (advReasonId) {
           const a = state.advances.find(x => x.id === advReasonId);
-          if (a) { a.reason = e.target.value.trim(); saveState(); renderAll(); showToast('Updated advance remark'); }
+          if (a) {
+            const newReason = e.target.value.trim();
+            if (newReason === (a.reason || '')) { renderAll(); return; }
+            requestChangeConfirm({
+              title: 'Confirm Advance Change',
+              body: `
+                <p>Change the remark of this recorded advance for <strong>${escapeHtml((getGuardById(a.guardId) || {}).name || 'worker')}</strong> on <strong>${escapeHtml(a.date)}</strong>?</p>
+                <p class="bg-rose-50 border border-rose-200 rounded-lg p-2 text-center"><strong>Remark:</strong> ${escapeHtml(a.reason || '(empty)')} &rarr; ${escapeHtml(newReason || '(empty)')}</p>
+                <p class="text-[12px] text-slate-500">This advance has already been added once. Proceed only if the change is intentional.</p>`,
+              confirmLabel: 'Update Advance',
+              onConfirm: () => { a.reason = newReason; saveState(); renderAll(); showToast('Updated advance remark'); },
+              onCancel: () => renderAll()
+            });
+          }
           return;
         }
         const advAmtId = e.target.getAttribute('data-edit-adv-amount');
         if (advAmtId) {
           const a = state.advances.find(x => x.id === advAmtId);
-          if (a) { a.amount = Number(e.target.value) || 0; saveState(); renderAll(); showToast('Updated advance amount'); }
+          if (a) {
+            const newAmount = Number(e.target.value) || 0;
+            if (newAmount === Number(a.amount)) { renderAll(); return; }
+            requestChangeConfirm({
+              title: 'Confirm Advance Amount Change',
+              body: `
+                <p>Change the amount of this recorded advance for <strong>${escapeHtml((getGuardById(a.guardId) || {}).name || 'worker')}</strong> on <strong>${escapeHtml(a.date)}</strong>?</p>
+                <p class="bg-rose-50 border border-rose-200 rounded-lg p-2 text-center"><strong>Amount:</strong> ${formatINR(a.amount)} &rarr; ${formatINR(newAmount)}</p>
+                <p class="text-[12px] text-slate-500">This advance has already been added once. The new amount will replace the old one.</p>`,
+              confirmLabel: 'Update Amount',
+              onConfirm: () => { a.amount = newAmount; saveState(); renderAll(); showToast('Updated advance amount'); },
+              onCancel: () => renderAll()
+            });
+          }
           return;
         }
 
